@@ -1,4 +1,6 @@
 """Input contract for 手工展台补位预测."""
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -12,23 +14,38 @@ RESOURCE = 'maker-booth-history'
 SAMPLE_FILE = 'craft-standby-s14.csv'
 MIN_ROWS = 35
 
+# Two co-trained market sessions. Raw stall ledgers stay in their own venue batch.
+EAST = 'east'
+WEST = 'west'
+VENUES = (EAST, WEST)
+# Per-stall probability from a venue view must match the pooled fit within 0.1%.
+CONVERGENCE_TOLERANCE = 0.001
+DEFAULT_ROUND = 1
+DEFAULT_ATTEMPT = 1
 
 PRIMARY_OUTPUT = 'standby_probability'
+COLUMNS = ("confirmation_age_days", "past_occupancy", "unload_minutes")
 
 
 class Observation(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False, strict=True)
     id: str = Field(min_length=1, max_length=48, pattern=r"^[A-Za-z0-9._-]+$")
+    venue: Literal[EAST, WEST]
     confirmation_age_days: float = Field(ge=0, le=45)
     past_occupancy: float = Field(ge=0, le=1)
     unload_minutes: float = Field(ge=0, le=150)
     needs_standby: int = Field(ge=0, le=1)
     observed: int = Field(ge=0, le=1)
+    # Late training data belongs to the round it arrives in; retries carry a new attempt number.
+    round_no: int = Field(DEFAULT_ROUND, ge=1, le=999)
+    attempt_no: int = Field(DEFAULT_ATTEMPT, ge=1, le=99)
 
 
 class Parameters(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
     notify_probability: float = Field(0.5, ge=0.35, le=0.75)
+    convergence_tolerance: float = Field(CONVERGENCE_TOLERANCE, gt=0, le=0.05)
+    min_venue_rows: int = Field(12, ge=6, le=200)
 
 
 def normalize(rows):

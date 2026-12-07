@@ -17,3 +17,14 @@ class RunState(StrEnum):
 class Verdict(StrEnum):
     APPROVE = "approve"
     REJECT = "reject"
+
+
+class BoardStatus(StrEnum):
+    CANDIDATE = "candidate"
+    SELECTED = "selected"
+    SUPERSEDED = "superseded"
+
+
+class CallStatus(StrEnum):
+    CALLED = "called"
+    RETAINED = "retained"

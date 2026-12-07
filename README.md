@@ -78,13 +78,39 @@ curl --fail http://127.0.0.1:18279/api/auth/login \
 
 | 字段 | 输入范围 |
 |---|---|
+| `id` | 批次内唯一，1–48 位字母数字及 `._-` |
+| `venue` | `east` / `west`，摊主原始记录归属的场次 |
 | `confirmation_age_days` | 0–45 |
 | `past_occupancy` | 0–1 |
 | `unload_minutes` | 0–150 |
 | `needs_standby` | 0–1 |
 | `observed` | 0–1 |
+| `round_no` | 1–999，晚到数据所属当轮，默认 1 |
+| `attempt_no` | 1–99，同一逻辑摊位的重试序号，默认 1 |
 
 调优字段为 `notify_probability`。可查阅 `backend/src/domain/algorithm.py` 中的拟合、指标和导出字段。`fixture.py` 固定模拟数据随机种子，作业保存输入哈希及算法参数。演示数据用于验证代码和交接流程，门槛为该模拟团队的验收设置。
+
+## 两场合训与叫号选版
+
+摊主原始记录留在各自场次的批次（`venue` 区分东场/西场），分析员可另建合并批次提交合训作业。规则在 `backend/src/domain/venues.py` 与 `algorithm.py` 落地：
+
+- **合训收敛**：两场都有已完成摊位时，只做一次合并（pooled）拟合。每条记录的 `standby_probability` 与 `venue_view_probability` 取自同一系数，差异恒为 0，天然满足“每摊概率与合并样本拟合相差不超千分之一（`convergence_tolerance` 默认 0.001）”。分场单独拟合仅作漂移诊断，输出到 `venue_reference_probability` / `convergence_gap`，不会发布给排位岗。
+- **晚到数据与重试**：同一 `(venue,id,round_no,attempt_no)` 的精确重复只计一次；同一逻辑摊位同一轮的多次重试只保留最大 `attempt_no`。晚到数据绑定其到达轮次，不回填旧轮。去重统计写入 `report.diagnostics.late_data`，作业重试不重复计入。
+- **单网/选版**：西场断网时东场单场版（`scope=east_only`）与两场合训版（`scope=co_trained_pool`）可分别审批并登记到同一 `market_split`。数据库部分唯一索引保证同一分场至多一个 `selected` 版本，选版必须二选一并写入 `selection_reason`，旧版转 `superseded`。
+- **候补叫号与留位**：叫号按 `standby_probability` 排序，临界摊位仍走人工复核不自动叫号。已叫摊位在 `standby_calls` 中按 `(split,stall)` 唯一并保留原 `position`；新版获批后续排时，新摊位从最大留位之后继续编号，已叫候补原位保留、不重复发号。
+- **回读**：`GET /api/market-splits/{code}/readback` 还原当时每摊概率、分场视图概率、参训分场（`training_venues` / `training_scope`）、叫号位与选版理由。
+
+选版与叫号接口（需登录，写操作限对应角色）：
+
+| 方法与路径 | 角色 | 说明 |
+|---|---|---|
+| `POST /api/market-splits` | analyst | 建立分场（东/西共用一个叫号分场） |
+| `POST /api/market-splits/{code}/boards` | analyst | 登记一个**已审批**作业为候选版本，带 `scope` |
+| `GET /api/market-splits/{code}/boards` | 任一 | 列出候选/已选/被替代版本 |
+| `PUT /api/market-splits/{code}/boards/{id}/select` | reviewer | 二选一选版，body 含 `reason` |
+| `POST /api/market-splits/{code}/calls` | reviewer | 按当轮叫候补，body 含 `round_no`、可选 `limit` |
+| `GET /api/market-splits/{code}/calls` | 任一 | 查看当前叫号名单（含留位） |
+| `GET /api/market-splits/{code}/readback` | 任一 | 回读概率、参训分场与选版理由 |
 
 ## 源码
 
@@ -94,5 +120,11 @@ curl --fail http://127.0.0.1:18279/api/auth/login \
 - `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
 
 本地开发可在宿主机运行 Python 3.11。安装 `backend/requirements.txt` 并设置 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET` 后，在 `backend/` 执行 `uvicorn src.app:app` 及 `python -m src.worker`。也可以直接通过 Compose 验证完整工作流。
+
+纯领域逻辑（去重、收敛、叫号规划、算法不变式）不依赖数据库，可直接运行：
+
+```bash
+cd backend && python -m pytest tests/ -q
+```
 
 License: MIT
